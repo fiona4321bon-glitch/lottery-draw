@@ -1,7 +1,6 @@
 'use strict';
 let prizes=[],records=[],currentSession={},stockControls=new Map(),busy=false,historyReady=false;
-const money=n=>Number(n).toLocaleString('zh-TW');
-const safeQty=(n,p)=>Math.ceil(n*p+1.6*Math.sqrt(n*p*(1-p)));
+const formatCount=n=>Number(n).toLocaleString('zh-TW');
 const validQty=s=>/^\d+$/.test(s)&&Number(s)<=100000;
 function dirty(){return [...stockControls.values()].some(({p,qty,low})=>qty.value!==String(p.stock)||low.value!==String(p.threshold))}
 function setBusy(flag){busy=flag;for(const id of ['refresh','openSession','closeSession','saveStock','discardStock','importCSV','logout'])$(id).disabled=flag;}
@@ -11,41 +10,37 @@ function renderSession(s){
   $('sessionTools').hidden=!open;
   if(open){const l=new URL('draw.html',location.href);l.hash='ticket='+encodeURIComponent(s.ticket);$('sessionLink').textContent=l.href;$('launchDraw').href=l.href;$('sessionExpiry').textContent='有效至 '+formatTime(s.expires_at);}
 }
-function metrics(data){$('totalStock').textContent=money(prizes.filter(p=>!p.is_empty).reduce((s,p)=>s+p.stock,0));$('lowCount').textContent=prizes.filter(p=>!p.is_empty&&p.stock<=p.threshold).length;$('emptyCount').textContent=prizes.filter(p=>!p.is_empty&&p.stock===0).length;$('drawCount').textContent=money(data.draw_count);}
+function metrics(data){$('totalStock').textContent=formatCount(prizes.filter(p=>!p.is_empty).reduce((s,p)=>s+p.stock,0));$('lowCount').textContent=prizes.filter(p=>!p.is_empty&&p.stock<=p.threshold).length;$('emptyCount').textContent=prizes.filter(p=>!p.is_empty&&p.stock===0).length;$('drawCount').textContent=formatCount(data.draw_count);}
 function renderStock(){
   stockControls=new Map();$('stockRows').replaceChildren();
   for(const p of prizes){
     const tr=node('tr');const add=(v,cls)=>{const td=node('td',String(v),cls);tr.append(td);return td};
-    add(p.name);add('$'+p.price,'num');add((Number(p.prob)*100).toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:2})+'%','num');
-    if(p.is_empty){tr.className='empty-prize';add('不限');add('—');add('—','num');add('—','num');add('不扣庫存');}
+    add(p.name);add((Number(p.prob)*100).toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:2})+'%','num');
+    if(p.is_empty){tr.className='empty-prize';add('不限');add('—');add('不扣庫存');}
     else {
       const qty=node('input');qty.type='number';qty.min=0;qty.max=100000;qty.step=1;qty.value=p.stock;qty.setAttribute('aria-label',p.name+'目前剩餘量');
       const low=node('input');low.type='number';low.min=0;low.max=100000;low.step=1;low.value=p.threshold;low.setAttribute('aria-label',p.name+'低庫存警戒');
       add('').append(qty);add('').append(low);
-      const recommend=add('—','num'),replenish=add('—','num'),tag=node('span','','tag');add('').append(tag);
-      stockControls.set(p.id,{p,qty,low,recommend,replenish,tag,tr});
-      qty.oninput=low.oninput=updateEstimates;
+      const tag=node('span','','tag');add('').append(tag);
+      stockControls.set(p.id,{p,qty,low,tag,tr});
+      qty.oninput=low.oninput=updateStockStatus;
     }$('stockRows').append(tr);
-  }updateEstimates();
+  }updateStockStatus();
 }
-function updateEstimates(){
-  const n=Number($('estimate').value),ok=Number.isInteger(n)&&n>=1&&n<=10000;
-  let needed=0,cost=0,all=0,allCost=0;const restock=[];
-  for(const {p,qty,low,recommend,replenish,tag,tr} of stockControls.values()){
+function updateStockStatus(){
+  const restock=[];
+  for(const {p,qty,low,tag,tr} of stockControls.values()){
     const valid=validQty(qty.value)&&validQty(low.value),q=Number(qty.value),t=Number(low.value);
-    const rec=ok?safeQty(n,Number(p.prob)):0;
-    const replenishQty=Math.max(0,rec-q);
-    recommend.textContent=ok?rec:'—';replenish.textContent=ok&&valid?replenishQty:'—';
-    tag.textContent=!valid?'請輸入整數':q===0?'缺貨':q<=t?'待補貨':'充足';tag.className='tag '+(!valid||q===0?'empty':q<=t?'low':'');
-    if(valid&&q<=t)restock.push(p.name+'（剩 '+q+'）');tr.hidden=$('onlyLow').checked&&valid&&q>t;
-    if(ok){all+=rec;allCost+=rec*p.price;if(valid){needed+=replenishQty;cost+=replenishQty*p.price;}}
+    tag.textContent=!valid?'請輸入整數':q===0?'缺貨':q<=t?'待補貨':'充足';
+    tag.className='tag '+(!valid||q===0?'empty':q<=t?'low':'');
+    if(valid&&q<=t)restock.push(p.name+'（剩 '+q+'）');
+    tr.hidden=$('onlyLow').checked&&valid&&q>t;
   }
   document.querySelectorAll('.empty-prize').forEach(r=>r.hidden=$('onlyLow').checked);
   $('restockSummary').textContent=restock.length?'待補貨：'+restock.join('、'):'所有實體獎項皆高於警戒量';
-  $('estimateSummary').textContent=ok?'接下來 '+n+' 次｜從零備貨：'+all+' 件，約 NT$'+money(allCost)+'；依表內剩餘量試算補買 '+needed+' 件，約 NT$'+money(cost)+'。':'請輸入 1–10,000 次抽獎。';
   $('stockStatus').textContent=dirty()?'有尚未儲存的修改':'庫存已同步';
 }
-$('estimate').oninput=updateEstimates;$('onlyLow').onchange=updateEstimates;
+$('onlyLow').onchange=updateStockStatus;
 async function loadState(){
   const d=await rpc('lottery_admin_state',{},true);prizes=d.prizes||[];renderStock();metrics(d);renderSession(d.session);$('syncTime').textContent='上次同步：'+new Date().toLocaleString('zh-TW',{hour12:false});
 }

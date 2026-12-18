@@ -14,6 +14,14 @@
 <div class="scroll"><table><thead><tr><th>獎品</th><th class="num">基礎機率</th><th>目前剩餘量</th><th>低庫存警戒</th><th>狀態</th></tr></thead><tbody id="stockRows"></tbody></table></div>
 <div class="bar button-row"><div class="actions"><button id="saveStock" class="primary">儲存庫存修改</button><button id="discardStock" class="outline">取消修改</button></div><span id="stockStatus" class="muted subtle" role="status"></span></div>
 <p class="muted subtle">實體獎品庫存為 0 時不再抽出，其他獎項按基礎機率比例重新分配。「謝謝惠顧」不扣庫存。</p></section>
-<section class="panel"><div class="bar"><h2>學生抽獎歷史</h2><button id="exportCSV" class="outline">匯出全部紀錄 CSV</button></div><form id="searchForm" class="filters"><label class="field">班級<input id="searchClass" inputmode="numeric" maxlength="3" placeholder="505"></label><label class="field">座號<input id="searchSeat" inputmode="numeric" maxlength="2" placeholder="06"></label><button class="primary">搜尋</button><button type="button" id="showAll" class="outline">顯示全部</button></form><p id="historyCount" class="muted"></p><div class="scroll"><table class="history-table"><thead><tr><th>時間</th><th>班級</th><th>座號</th><th>獎品</th></tr></thead><tbody id="historyRows"></tbody></table></div></section>
+<section class="panel"><div class="bar"><h2>學生抽獎歷史</h2><button id="exportCSV" class="outline">匯出全部紀錄 CSV</button></div>
+<form id="searchForm" class="filters"><label class="field">班級<input id="searchClass" inputmode="numeric" maxlength="3" placeholder="505"></label><label class="field">座號<input id="searchSeat" inputmode="numeric" maxlength="2" placeholder="06"></label><label class="field">領獎狀態<select id="claimFilter"><option value="all">全部</option><option value="pending">尚未領獎</option><option value="claimed">已領獎</option><option value="none">不需領獎</option></select></label><button class="primary">搜尋</button><button type="button" id="showAll" class="outline">顯示全部</button></form>
+<p id="historyCount" class="muted"></p>
+<p id="historyStatus" class="status" role="status"></p>
+<div class="bar"><label class="actions"><input id="selectVisible" type="checkbox" style="width:auto" disabled>勾選目前顯示的新版紀錄</label><span id="selectedCount" class="muted subtle">已勾選 0 筆</span></div>
+<div class="scroll"><table class="history-table" style="min-width:850px"><thead><tr><th>選取</th><th>時間</th><th>班級</th><th>座號</th><th>獎品</th><th>領獎狀態</th><th>操作</th></tr></thead><tbody id="historyRows"></tbody></table></div>
+<div class="bar button-row"><label class="actions"><input id="restoreStock" type="checkbox" style="width:auto" checked>刪除測試紀錄時返還獎品庫存</label><button id="deleteTests" class="danger" disabled>刪除勾選的測試紀錄</button></div>
+<p class="muted subtle">只勾選確定是測試的新版紀錄；刪除前請停止抽獎。若已盤點並補回庫存，請取消勾選返還庫存。舊匯入紀錄不會被測試刪除功能移除。</p>
+</section>
 <section class="panel"><h2>匯入舊紀錄</h2><p class="muted">從 Google 試算表下載 CSV，匯入含時間、班級、座號、獎品的資料。沒有時間也可以；匯入不會扣減新庫存。</p><input id="legacyFile" type="file" accept=".csv,text/csv"><div class="button-row"><button id="importCSV" class="outline">匯入 CSV</button></div><p id="importStatus" role="status" class="status"></p></section>
-</section></main><script src="config.js"></script><script src="common.js"></script><script src="admin.js?v=2.2.1"></script></body></html>
+</section></main><script src="config.js"></script><script src="common.js"></script><script src="admin.js?v=2.3"></script></body></html>

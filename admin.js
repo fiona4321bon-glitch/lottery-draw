@@ -1,9 +1,10 @@
 'use strict';
 let prizes=[],records=[],currentSession={},stockControls=new Map(),busy=false,historyReady=false;
+let selectedIds=new Set(),visibleRecords=[];
 const formatCount=n=>Number(n).toLocaleString('zh-TW');
 const validQty=s=>/^\d+$/.test(s)&&Number(s)<=100000;
 function dirty(){return [...stockControls.values()].some(({p,qty,low})=>qty.value!==String(p.stock)||low.value!==String(p.threshold))}
-function setBusy(flag){busy=flag;for(const id of ['refresh','openSession','closeSession','saveStock','discardStock','importCSV','logout'])$(id).disabled=flag;}
+function setBusy(flag){busy=flag;for(const id of ['refresh','openSession','closeSession','saveStock','discardStock','importCSV','logout'])$(id).disabled=flag;syncHistoryControls();}
 function renderSession(s){
   currentSession=s||{};const open=Boolean(s?.is_open&&s.ticket&&Date.parse(s.expires_at)>Date.now());
   $('sessionStatus').textContent=open?'開放中':'已關閉';$('sessionStatus').className='tag '+(open?'':'empty');
@@ -45,21 +46,94 @@ async function loadState(){
   const d=await rpc('lottery_admin_state',{},true);prizes=d.prizes||[];renderStock();metrics(d);renderSession(d.session);$('syncTime').textContent='上次同步：'+new Date().toLocaleString('zh-TW',{hour12:false});
 }
 async function loadHistory(){
-  historyReady=false;$('historyCount').textContent='讀取全部紀錄中…';const all=[];
-  try{for(let offset=0;;offset+=500){const rows=await rpc('lottery_records',{p_offset:offset,p_limit:500},true);if(!Array.isArray(rows))throw new Error('紀錄格式不正確');all.push(...rows);if(rows.length<500)break;}records=all;historyReady=true;renderHistory();}catch(e){$('historyCount').textContent='讀取紀錄失敗：'+e.message;throw e;}
+  historyReady=false;selectedIds.clear();visibleRecords=[];syncHistoryControls();$('historyCount').textContent='讀取全部紀錄中…';const all=[];
+  try{for(let offset=0;;offset+=500){const rows=await rpc('lottery_records',{p_offset:offset,p_limit:500},true);if(!Array.isArray(rows))throw new Error('紀錄格式不正確');all.push(...rows);if(rows.length<500)break;}if(all.some(r=>typeof r.claimed!=='boolean'||typeof r.needs_claim!=='boolean'))throw new Error('請先至 Supabase 執行 V2.3 的 upgrade.sql，才能使用領獎功能');records=all;historyReady=true;renderHistory();}catch(e){$('historyCount').textContent='讀取紀錄失敗：'+e.message;throw e;}
+}
+function claimLabel(r){return !r.needs_claim?'不需領獎':r.claimed?'已領獎':'尚未領獎'}
+function syncHistoryControls(){
+  const eligible=visibleRecords.filter(r=>r.source==='digital');
+  const count=eligible.filter(r=>selectedIds.has(r.id)).length;
+  $('selectedCount').textContent='已勾選 '+count+' 筆';
+  $('selectVisible').checked=eligible.length>0&&count===eligible.length;
+  $('selectVisible').indeterminate=count>0&&count<eligible.length;
+  $('selectVisible').disabled=busy||!historyReady||eligible.length===0||eligible.length>500;
+  $('deleteTests').disabled=busy||!historyReady||count===0||count>500;
+  $('restoreStock').disabled=busy;
+  for(const control of $('historyRows').querySelectorAll('button,input[type=checkbox]'))control.disabled=busy;
 }
 function renderHistory(){
-  $('historyRows').replaceChildren();if(!historyReady)return;
-  const c=$('searchClass').value.trim(),s=$('searchSeat').value.trim();
-  if((c&&!/^\d{3}$/.test(c))||(s&&!validSeat(s))){$('historyCount').textContent='請輸入三位數班級或有效座號';return;}
-  const found=records.filter(x=>(!c||x.class_name===c)&&(!s||x.seat===normalizeSeat(s)));
-  $('historyCount').textContent=(c||s?'搜尋結果：':'全部紀錄：')+found.length+' 筆';
+  $('historyRows').replaceChildren();visibleRecords=[];selectedIds.clear();
+  if(!historyReady){syncHistoryControls();return;}
+  const c=$('searchClass').value.trim(),s=$('searchSeat').value.trim(),f=$('claimFilter').value;
+  if((c&&!/^\d{3}$/.test(c))||(s&&!validSeat(s))){$('historyCount').textContent='請輸入三位數班級或有效座號';syncHistoryControls();return;}
+  const found=records.filter(x=>(!c||x.class_name===c)&&(!s||x.seat===normalizeSeat(s))&&(f==='all'||(f==='none'&&!x.needs_claim)||(f==='claimed'&&x.needs_claim&&x.claimed)||(f==='pending'&&x.needs_claim&&!x.claimed)));
+  visibleRecords=found;
+  $('historyCount').textContent=(c||s||f!=='all'?'搜尋結果：':'全部紀錄：')+found.length+' 筆；尚未領獎 '+found.filter(r=>r.needs_claim&&!r.claimed).length+' 筆';
   const frag=document.createDocumentFragment();
-  for(const r of found){const tr=node('tr');tr.append(node('td',r.time||'未記錄'),node('td',r.class_name));const td=node('td');const b=node('button',r.seat,'link');b.type='button';b.title='查看 '+r.class_name+' 班 '+r.seat+' 號';b.onclick=()=>{$('searchClass').value=r.class_name;$('searchSeat').value=r.seat;renderHistory()};td.append(b);tr.append(td,node('td',r.prize_name));frag.append(tr);}
-  $('historyRows').append(frag);
+  for(const r of found){
+    const tr=node('tr'),selectCell=node('td');
+    if(r.source==='digital'){
+      const ch=node('input');ch.type='checkbox';ch.style.width='auto';ch.setAttribute('aria-label','選取 '+r.class_name+'班 '+r.seat+'號 '+r.prize_name+' '+(r.time||''));
+      ch.onchange=()=>{
+        if(busy){ch.checked=selectedIds.has(r.id);return;}
+        if(ch.checked&&selectedIds.size>=500){ch.checked=false;status($('historyStatus'),'每次最多勾選 500 筆','error');return;}
+        if(ch.checked)selectedIds.add(r.id);else selectedIds.delete(r.id);
+        syncHistoryControls();
+      };ch.dataset.recordId=r.id;selectCell.append(ch);
+    }else{selectCell.textContent='舊紀錄';}
+    tr.append(selectCell,node('td',r.time||'未記錄'),node('td',r.class_name));
+    const td=node('td'),b=node('button',r.seat,'link');b.type='button';b.title='查看 '+r.class_name+' 班 '+r.seat+' 號';b.onclick=()=>{if(busy)return;$('searchClass').value=r.class_name;$('searchSeat').value=r.seat;$('claimFilter').value='all';renderHistory()};td.append(b);
+    const claimCell=node('td'),tag=node('span',claimLabel(r),'tag '+(!r.needs_claim?'':r.claimed?'good':'low'));
+    if(r.claimed_time)tag.title='領獎時間：'+r.claimed_time;
+    claimCell.append(tag);
+    const action=node('td');
+    if(r.needs_claim){
+      const mark=node('button',r.claimed?'改為尚未領獎':'標記已領獎',r.claimed?'outline':'primary');mark.type='button';
+      mark.onclick=()=>task(async()=>{
+        if(r.claimed&&!confirm('將這筆紀錄改為尚未領獎？庫存不會變動。'))return;
+        try{
+          await rpc('lottery_set_claim',{p_id:r.id,p_claimed:!r.claimed,p_expected:r.claimed},true);
+          status($('historyStatus'),r.claimed?'已改為尚未領獎':'已標記領獎','good');
+          await loadHistory();
+        }catch(e){status($('historyStatus'),e.message,'error');}
+      });
+      action.append(mark);
+    }else{action.textContent='—';}
+    tr.append(td,node('td',r.prize_name),claimCell,action);frag.append(tr);
+  }
+  $('historyRows').append(frag);syncHistoryControls();
 }
-$('searchForm').onsubmit=e=>{e.preventDefault();renderHistory()};
-$('showAll').onclick=()=>{$('searchClass').value=$('searchSeat').value='';renderHistory()};
+$('searchForm').onsubmit=e=>{e.preventDefault();if(!busy)renderHistory()};
+$('claimFilter').onchange=()=>{if(!busy)renderHistory()};
+$('showAll').onclick=()=>{if(busy)return;$('searchClass').value=$('searchSeat').value='';$('claimFilter').value='all';renderHistory()};
+$('selectVisible').onchange=()=>{
+  if(busy)return;
+  const eligible=visibleRecords.filter(r=>r.source==='digital');
+  if(eligible.length>500)return;
+  selectedIds=new Set($('selectVisible').checked?eligible.map(r=>r.id):[]);
+  $('historyRows').querySelectorAll('input[type=checkbox]').forEach(ch=>ch.checked=selectedIds.has(ch.dataset.recordId));
+  syncHistoryControls();
+};
+$('deleteTests').onclick=()=>{
+  if(busy||!historyReady)return;
+  if(dirty()){status($('historyStatus'),'請先儲存或取消尚未儲存的庫存修改，再刪除測試紀錄。','error');return;}
+  if(currentSession.is_open&&Date.parse(currentSession.expires_at)>Date.now()){status($('historyStatus'),'請先在上方停止抽獎，再刪除測試紀錄。','error');return;}
+  const targets=visibleRecords.filter(r=>r.source==='digital'&&selectedIds.has(r.id));
+  if(targets.length===0||targets.length>500)return;
+  const restore=$('restoreStock').checked;
+  const claimed=targets.filter(r=>r.claimed).length;
+  const msg='確定作廢 '+targets.length+' 筆勾選紀錄？請確認這些全都是測試紀錄。\n'+(restore?'實體獎品庫存將返還；請確認未曾手動補回。':'庫存不會變動。')+(claimed?'\n其中 '+claimed+' 筆標為已領獎，請特別確認實物是否已歸還。':'')+'\n作廢後將從正常抽獎歷史移除。';
+  if(!confirm(msg))return;
+  task(async()=>{
+    try{
+      const result=await rpc('lottery_delete_tests',{p_ids:targets.map(r=>r.id),p_restore:restore},true);
+      selectedIds.clear();syncHistoryControls();
+      const done='已刪除 '+result.deleted+' 筆測試紀錄，返還 '+result.restored+' 件實體獎品';
+      status($('historyStatus'),done,'good');
+      try{await loadState();await loadHistory();}catch(e){status($('historyStatus'),done+'；重新整理未完成，請按上方重新整理：'+e.message,'error');}
+    }catch(e){status($('historyStatus'),e.message,'error');}
+  });
+};
 async function task(fn){if(busy)return;setBusy(true);try{await fn()}catch(e){status($('mainStatus'),e.message,'error')}finally{setBusy(false);}}
 async function enterDashboard(){
   if(await rpc('lottery_is_admin',{},true)!==true)throw new Error('此帳號未取得管理權限');
@@ -83,7 +157,7 @@ $('closeSession').onclick=()=>task(async()=>{renderSession(await rpc('lottery_se
 $('copyLink').onclick=async()=>{try{await copyText($('sessionLink').textContent);status($('mainStatus'),'已複製學生抽獎連結','good')}catch{status($('mainStatus'),'請選取並手動複製抽獎連結','error')}};
 window.addEventListener('beforeunload',e=>{if(dirty()){e.preventDefault();e.returnValue=''}});
 function csvCell(v){let s=String(v??'');if(/^[=+\-@\t\r\n]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'}
-$('exportCSV').onclick=()=>{if(!historyReady){status($('mainStatus'),'請先成功讀取全部紀錄','error');return;}const data=[['時間','班級','座號','獎品'],...records.map(r=>[r.time||'',r.class_name,r.seat,r.prize_name])].map(row=>row.map(csvCell).join(',')).join('\r\n');const link=node('a');link.href=URL.createObjectURL(new Blob(['\ufeff',data],{type:'text/csv;charset=utf-8'}));link.download='抽獎紀錄.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)};
+$('exportCSV').onclick=()=>{if(!historyReady){status($('mainStatus'),'請先成功讀取全部紀錄','error');return;}const data=[['時間','班級','座號','獎品','領獎狀態','領獎時間'],...records.map(r=>[r.time||'',r.class_name,r.seat,r.prize_name,claimLabel(r),r.claimed_time||''])].map(row=>row.map(csvCell).join(',')).join('\r\n');const link=node('a');link.href=URL.createObjectURL(new Blob(['\ufeff',data],{type:'text/csv;charset=utf-8'}));link.download='抽獎紀錄.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)};
 function parseCSV(text){
   const rows=[];let row=[],v='',quoted=false;
   text=text.replace(/^\ufeff/,'');
